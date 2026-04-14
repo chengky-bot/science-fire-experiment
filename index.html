@@ -1,0 +1,843 @@
+<!DOCTYPE html>
+<html lang="zh-HK" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>MathCrush - 邊玩邊學</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: {
+                        candy: {
+                            orange: '#f97316', // orange-500
+                            blue: '#3b82f6',   // blue-500
+                            pink: '#ec4899',   // pink-500
+                            green: '#10b981',  // emerald-500
+                            yellow: '#eab308'  // yellow-500
+                        }
+                    },
+                    animation: {
+                        'spin-slow': 'spin 5s linear infinite',
+                    }
+                }
+            }
+        }
+    </script>
+
+    <!-- React & ReactDOM (UMD) -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    
+    <!-- Framer Motion -->
+    <script src="https://unpkg.com/framer-motion@10.16.4/dist/framer-motion.js"></script>
+    
+    <!-- Canvas Confetti -->
+    <script src="https://unpkg.com/canvas-confetti@1.9.2/dist/confetti.browser.min.js"></script>
+    
+    <!-- Babel for in-browser JSX compilation -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <style>
+        /* 核心設計原則 C：全局字體大小變數 */
+        :root {
+            --base-font-size: 16px;
+        }
+        
+        /* 動態覆蓋全局大小 (透過 React 注入控制) */
+        html { font-size: var(--base-font-size); scroll-behavior: smooth; }
+        
+        body {
+            background-color: #0f172a; /* slate-900 */
+            color: #f1f5f9; /* slate-100 */
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            overflow-x: hidden;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        /* FAB 全息彩虹特效 */
+        @keyframes holo-rotate {
+            0% { filter: hue-rotate(0deg); }
+            100% { filter: hue-rotate(360deg); }
+        }
+        .holographic-border {
+            background: linear-gradient(135deg, rgba(255,100,200,0.2), rgba(100,200,255,0.2), rgba(200,255,100,0.2));
+            border: 1px solid rgba(255, 255, 255, 0.3);
+            box-shadow: 0 0 20px rgba(150,100,255,0.3);
+            animation: holo-rotate 5s linear infinite;
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+        }
+
+        /* 遊戲棋盤專用 CSS，避免 Framer Motion 性能消耗 (原則 A) */
+        .candy-item {
+            transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.2s ease-out;
+            will-change: transform, opacity;
+        }
+        
+        .candy-shake {
+            animation: shake 0.4s cubic-bezier(.36,.07,.19,.97) both;
+        }
+        @keyframes shake {
+            10%, 90% { transform: translate3d(-2px, 0, 0); }
+            20%, 80% { transform: translate3d(4px, 0, 0); }
+            30%, 50%, 70% { transform: translate3d(-6px, 0, 0); }
+            40%, 60% { transform: translate3d(6px, 0, 0); }
+        }
+
+        /* 隱藏捲軸但保留滾動功能 */
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useContext, createContext, useRef, useMemo, useCallback } = React;
+        const { motion, AnimatePresence, useSpring, useTransform } = window.Motion;
+
+        // ==========================================
+        // 1. 基礎建設：圖標、TTS、本地儲存
+        // ==========================================
+
+        // 輕量級 SVG 圖標庫 (取代載入完整 Lucide 庫)
+        const Icons = {
+            Sliders: () => <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="21" y1="4" x2="14" y2="4"></line><line x1="10" y1="4" x2="3" y2="4"></line><line x1="21" y1="12" x2="12" y2="12"></line><line x1="8" y1="12" x2="3" y2="12"></line><line x1="21" y1="20" x2="16" y2="20"></line><line x1="12" y1="20" x2="3" y2="20"></line><line x1="14" y1="2" x2="14" y2="6"></line><line x1="8" y1="10" x2="8" y2="14"></line><line x1="16" y1="18" x2="16" y2="22"></line></svg>,
+            X: () => <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>,
+            Monitor: () => <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>,
+            ChevronLeft: () => <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>,
+            BarChart: () => <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>,
+            Lightbulb: () => <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.9 1.2 1.5 1.5 2.5"></path><path d="M9 18h6"></path><path d="M10 22h4"></path></svg>,
+            RotateCcw: () => <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path></svg>,
+            AlertCircle: () => <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
+        };
+
+        // TTS 降級策略實作 (原則 C)
+        const playTTS = (text, rate, enabled) => {
+            if (!enabled || !window.speechSynthesis) return;
+            const synth = window.speechSynthesis;
+            synth.cancel(); // 停止上一個語音
+            
+            const utterance = new SpeechSynthesisUtterance(text);
+            utterance.rate = rate;
+            
+            let voices = synth.getVoices();
+            // 優先順序：香港 -> 台灣 -> 大陸 -> 任意中文
+            let voice = voices.find(v => v.lang === 'zh-HK' || v.lang === 'yue-HK') ||
+                        voices.find(v => v.lang === 'zh-TW') ||
+                        voices.find(v => v.lang === 'zh-CN') ||
+                        voices.find(v => v.lang.startsWith('zh'));
+            
+            if (voice) utterance.voice = voice;
+            synth.speak(utterance);
+        };
+
+        // LocalStorage Hook
+        function useLocalStorage(key, initialValue) {
+            const [storedValue, setStoredValue] = useState(() => {
+                try {
+                    const item = window.localStorage.getItem(key);
+                    return item ? JSON.parse(item) : initialValue;
+                } catch (error) {
+                    return initialValue;
+                }
+            });
+            const setValue = (value) => {
+                try {
+                    const valueToStore = value instanceof Function ? value(storedValue) : value;
+                    setStoredValue(valueToStore);
+                    window.localStorage.setItem(key, JSON.stringify(valueToStore));
+                } catch (error) { console.error(error); }
+            };
+            return [storedValue, setValue];
+        }
+
+        // ==========================================
+        // 2. 狀態管理 (Contexts)
+        // ==========================================
+        
+        const defaultPrefs = { fontSize: 16, speechRate: 1.0, voiceEnabled: true };
+        const PrefContext = createContext();
+        
+        const AppStateContext = createContext();
+
+        // ==========================================
+        // 3. 核心 UI 組件
+        // ==========================================
+
+        const FAB = () => (
+            <motion.div 
+                className="fixed z-[100] bottom-6 right-6"
+                whileHover={{ scale: 1.05, filter: "brightness(1.2)" }}
+                whileTap={{ scale: 0.95 }}
+                style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+            >
+                <div className="holographic-border rounded-full flex items-center gap-2 px-4 py-2 cursor-pointer text-white/90">
+                    <Icons.Monitor />
+                    <span className="text-xs font-medium tracking-wide">WMC 程Sir 設計</span>
+                </div>
+            </motion.div>
+        );
+
+        const PreferencePanel = ({ isOpen, onClose }) => {
+            const { prefs, setPrefs } = useContext(PrefContext);
+            const sizes = [
+                { label: '小小', val: 14 }, { label: '小一', val: 16 }, { label: '剛好', val: 18 },
+                { label: '大一', val: 22 }, { label: '大大', val: 26 }, { label: '超大', val: 32 }
+            ];
+
+            return (
+                <AnimatePresence>
+                    {isOpen && (
+                        <>
+                            <motion.div 
+                                initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+                                onClick={onClose}
+                                className="fixed inset-0 bg-black/40 z-[85] backdrop-blur-sm"
+                            />
+                            <motion.div
+                                initial={{ x: '100%' }} animate={{ x: 0 }} exit={{ x: '100%' }}
+                                transition={{ type: 'spring', damping: 25, stiffness: 300 }}
+                                className="fixed right-0 top-0 h-full w-full md:w-80 bg-slate-900/95 backdrop-blur-xl z-[90] shadow-2xl border-l border-slate-700/50 p-6 flex flex-col"
+                            >
+                                <div className="flex justify-between items-center mb-8 border-b border-slate-700 pb-4">
+                                    <h2 className="text-xl font-bold flex items-center gap-2">
+                                        <Icons.Sliders /> 偏好設定
+                                    </h2>
+                                    <button onClick={onClose} className="p-2 bg-slate-800 rounded-full hover:bg-slate-700 transition">
+                                        <Icons.X />
+                                    </button>
+                                </div>
+
+                                <div className="space-y-8">
+                                    {/* 字體大小 */}
+                                    <div>
+                                        <label className="text-sm text-slate-400 mb-3 block">📝 字體大小 (即時生效)</label>
+                                        <div className="grid grid-cols-3 gap-2">
+                                            {sizes.map(s => (
+                                                <button 
+                                                    key={s.val}
+                                                    onClick={() => setPrefs({...prefs, fontSize: s.val})}
+                                                    className={`py-2 rounded-lg text-sm transition-colors ${prefs.fontSize === s.val ? 'bg-blue-600 text-white font-bold' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}
+                                                >
+                                                    <div>{s.label}</div>
+                                                    <div className="text-[10px] opacity-60">{s.val}px</div>
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+
+                                    {/* 語音開關 */}
+                                    <div className="flex items-center justify-between bg-slate-800/50 p-4 rounded-xl">
+                                        <div>
+                                            <div className="font-medium">🔊 語音朗讀</div>
+                                            <div className="text-xs text-slate-400 mt-1">開啟廣東話題目朗讀</div>
+                                        </div>
+                                        <button 
+                                            onClick={() => setPrefs({...prefs, voiceEnabled: !prefs.voiceEnabled})}
+                                            className={`w-14 h-8 rounded-full p-1 transition-colors ${prefs.voiceEnabled ? 'bg-blue-500' : 'bg-slate-600'}`}
+                                        >
+                                            <motion.div 
+                                                className="w-6 h-6 bg-white rounded-full shadow-md"
+                                                animate={{ x: prefs.voiceEnabled ? 24 : 0 }}
+                                            />
+                                        </button>
+                                    </div>
+
+                                    {/* 說話速度 */}
+                                    <div className={!prefs.voiceEnabled ? 'opacity-50 pointer-events-none' : ''}>
+                                        <div className="flex justify-between text-sm mb-2">
+                                            <span>🐢 慢慢說</span>
+                                            <span className="text-blue-400 font-bold">{prefs.speechRate.toFixed(1)}x</span>
+                                            <span>快快說 🐇</span>
+                                        </div>
+                                        <input 
+                                            type="range" min="0.5" max="1.5" step="0.1" 
+                                            value={prefs.speechRate}
+                                            onChange={(e) => setPrefs({...prefs, speechRate: parseFloat(e.target.value)})}
+                                            className="w-full accent-blue-500 h-2 bg-slate-700 rounded-lg appearance-none cursor-pointer"
+                                        />
+                                    </div>
+                                </div>
+                            </motion.div>
+                        </>
+                    )}
+                </AnimatePresence>
+            );
+        };
+
+        // 分數跳動數字組件 (Framer Motion Layer 2)
+        const AnimatedNumber = ({ value }) => {
+            const spring = useSpring(value, { mass: 0.8, stiffness: 75, damping: 15 });
+            const display = useTransform(spring, (current) => Math.round(current).toLocaleString());
+            
+            useEffect(() => { spring.set(value); }, [value, spring]);
+            return <motion.span>{display}</motion.span>;
+        };
+
+        // ==========================================
+        // 4. 遊戲邏輯與組件 (Layer 1 動畫主場)
+        // ==========================================
+        
+        const CANDY_COLORS = ['orange', 'blue', 'pink', 'green', 'yellow'];
+        const GRID_SIZE = 6; // 平板/手機友善大小
+
+        const generateBoard = () => {
+            let board = [];
+            for (let r = 0; r < GRID_SIZE; r++) {
+                for (let c = 0; c < GRID_SIZE; c++) {
+                    board.push({
+                        id: `c_${r}_${c}_${Math.random().toString(36).substr(2, 9)}`,
+                        color: CANDY_COLORS[Math.floor(Math.random() * CANDY_COLORS.length)],
+                        row: r, col: c
+                    });
+                }
+            }
+            return board;
+        };
+
+        const GameBoard = ({ onTriggerQuiz, addScore }) => {
+            const [board, setBoard] = useState(generateBoard());
+            const [selected, setSelected] = useState(null);
+            const [isLocked, setIsLocked] = useState(false); // 防止動畫期間點擊
+
+            // 檢查相鄰
+            const isAdjacent = (c1, c2) => {
+                return (Math.abs(c1.row - c2.row) === 1 && c1.col === c2.col) ||
+                       (Math.abs(c1.col - c2.col) === 1 && c1.row === c2.row);
+            };
+
+            const handleCandyClick = (candy) => {
+                if (isLocked) return;
+
+                if (!selected) {
+                    setSelected(candy);
+                } else if (selected.id === candy.id) {
+                    setSelected(null);
+                } else if (isAdjacent(selected, candy)) {
+                    // 嘗試交換
+                    setIsLocked(true);
+                    
+                    // 1. 視覺上先交換 (更新 row, col)
+                    const newBoard = board.map(c => {
+                        if (c.id === selected.id) return { ...c, row: candy.row, col: candy.col };
+                        if (c.id === candy.id) return { ...c, row: selected.row, col: selected.col };
+                        return c;
+                    });
+                    setBoard(newBoard);
+                    setSelected(null);
+
+                    // 2. 延遲一下讓 CSS 動畫跑完，然後觸發問答
+                    setTimeout(() => {
+                        onTriggerQuiz((isCorrect) => {
+                            if (isCorrect) {
+                                // 答對：簡單消除這兩個並掉落新的 (簡化版邏輯，不寫完整的 BFS 消除)
+                                addScore(50);
+                                const finalBoard = newBoard.map(c => {
+                                    if (c.id === selected.id || c.id === candy.id) {
+                                        // 讓它們回到頂部並換色，模擬掉落新糖果
+                                        return { 
+                                            ...c, 
+                                            row: -1, // 先藏在上面
+                                            color: CANDY_COLORS[Math.floor(Math.random() * CANDY_COLORS.length)],
+                                            id: `n_${Math.random()}`
+                                        };
+                                    }
+                                    return c;
+                                });
+                                
+                                setBoard(finalBoard);
+                                
+                                // 第二階段掉落動畫
+                                setTimeout(() => {
+                                    const dropBoard = finalBoard.map(c => {
+                                        if (c.row === -1) {
+                                            // 找回原來位置
+                                            if (c.id === finalBoard.find(x=>x.id===selected.id)?.id) return {...c, row: candy.row, col: candy.col};
+                                            return {...c, row: selected.row, col: selected.col};
+                                        }
+                                        return c;
+                                    });
+                                    setBoard(dropBoard);
+                                    setIsLocked(false);
+                                }, 50);
+
+                            } else {
+                                // 答錯：復原位置
+                                setBoard(board);
+                                setIsLocked(false);
+                            }
+                        });
+                    }, 300); // 配合 CSS transition 0.3s
+                } else {
+                    setSelected(candy); // 改選另一個
+                }
+            };
+
+            const getColorClass = (colorName) => {
+                const map = {
+                    orange: 'bg-orange-500 shadow-orange-500/50',
+                    blue: 'bg-blue-500 shadow-blue-500/50',
+                    pink: 'bg-pink-500 shadow-pink-500/50',
+                    green: 'bg-emerald-500 shadow-emerald-500/50',
+                    yellow: 'bg-yellow-400 shadow-yellow-400/50'
+                };
+                return map[colorName] || 'bg-white';
+            };
+
+            return (
+                <div className="relative w-full max-w-[480px] aspect-square mx-auto bg-slate-800/80 rounded-2xl p-2 border border-slate-700 shadow-inner overflow-hidden">
+                    {board.map(candy => (
+                        <div 
+                            key={candy.id}
+                            onClick={() => handleCandyClick(candy)}
+                            className={`candy-item absolute p-1 cursor-pointer w-[16.666%] h-[16.666%] z-10`}
+                            style={{ 
+                                transform: `translate(${candy.col * 100}%, ${candy.row * 100}%)`,
+                            }}
+                        >
+                            <div className={`w-full h-full rounded-xl shadow-lg border-b-4 border-black/20 flex items-center justify-center transition-transform ${getColorClass(candy.color)} ${selected?.id === candy.id ? 'scale-90 opacity-80 ring-4 ring-white' : 'hover:scale-105'}`}>
+                                <div className="w-1/3 h-1/3 rounded-full bg-white/30 absolute top-2 left-2 blur-[1px]"></div>
+                            </div>
+                        </div>
+                    ))}
+                </div>
+            );
+        };
+
+        // ==========================================
+        // 5. 問答彈窗 (Framer Motion Layer 2)
+        // ==========================================
+
+        const QuizModal = ({ isOpen, onClose, resultCallback }) => {
+            const { prefs } = useContext(PrefContext);
+            const [timeLeft, setTimeLeft] = useState(15);
+            const [question, setQuestion] = useState({ q: '', options: [], answer: 0 });
+            const [status, setStatus] = useState('playing'); // playing, correct, wrong
+            
+            // 產生題目
+            useEffect(() => {
+                if (isOpen) {
+                    const a = Math.floor(Math.random() * 10) + 1;
+                    const b = Math.floor(Math.random() * 10) + 1;
+                    const ans = a + b;
+                    let opts = [ans, ans + 1, ans - 1, ans + 2].sort(() => Math.random() - 0.5);
+                    const text = `${a} 加 ${b} 等於幾多？`;
+                    
+                    setQuestion({ q: `${a} + ${b} = ?`, options: opts, answer: ans });
+                    setStatus('playing');
+                    setTimeLeft(15);
+                    
+                    playTTS(text, prefs.speechRate, prefs.voiceEnabled);
+                }
+            }, [isOpen]);
+
+            // 倒數計時
+            useEffect(() => {
+                if (!isOpen || status !== 'playing') return;
+                if (timeLeft <= 0) {
+                    handleAnswer(-1); // 時間到算錯
+                    return;
+                }
+                const timer = setInterval(() => setTimeLeft(t => t - 1), 1000);
+                return () => clearInterval(timer);
+            }, [isOpen, timeLeft, status]);
+
+            const handleAnswer = (opt) => {
+                if (status !== 'playing') return;
+                const isCorrect = opt === question.answer;
+                setStatus(isCorrect ? 'correct' : 'wrong');
+                
+                if (isCorrect) {
+                    playTTS('好叻仔，答對啦！', prefs.speechRate, prefs.voiceEnabled);
+                } else {
+                    playTTS(`唔緊要，正確答案係 ${question.answer}`, prefs.speechRate, prefs.voiceEnabled);
+                }
+
+                setTimeout(() => {
+                    resultCallback(isCorrect);
+                    onClose();
+                }, isCorrect ? 1500 : 2500); // 答錯停留久一點看提示
+            };
+
+            return (
+                <AnimatePresence mode="wait">
+                    {isOpen && (
+                        <motion.div 
+                            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+                            className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-slate-900/80 backdrop-blur-md"
+                        >
+                            <motion.div 
+                                initial={{ scale: 0.8, y: 50 }} 
+                                animate={{ scale: 1, y: 0 }} 
+                                exit={{ scale: 0.9, y: 20, opacity: 0 }}
+                                transition={{ type: 'spring', damping: 20, stiffness: 300 }}
+                                className={`w-full max-w-sm bg-slate-800 rounded-3xl p-6 shadow-2xl border ${status === 'correct' ? 'border-green-500 bg-green-900/20' : status === 'wrong' ? 'border-orange-500 bg-orange-900/20' : 'border-slate-700'}`}
+                            >
+                                <div className="text-center mb-6">
+                                    <h2 className="text-3xl font-black text-white mb-2">{question.q}</h2>
+                                    {status === 'playing' && (
+                                        <div className="w-full bg-slate-700 h-2 rounded-full overflow-hidden">
+                                            <motion.div 
+                                                initial={{ scaleX: 1 }}
+                                                animate={{ scaleX: 0 }}
+                                                transition={{ duration: 15, ease: "linear" }}
+                                                style={{ originX: 0 }}
+                                                className="h-full bg-blue-500"
+                                            />
+                                        </div>
+                                    )}
+                                </div>
+                                
+                                <div className="grid grid-cols-2 gap-4">
+                                    {question.options.map((opt, i) => (
+                                        <motion.button
+                                            key={i}
+                                            initial={{ opacity: 0, y: 10 }}
+                                            animate={{ opacity: 1, y: 0 }}
+                                            transition={{ delay: i * 0.1 }}
+                                            whileHover={{ scale: 1.05 }}
+                                            whileTap={{ scale: 0.95 }}
+                                            onClick={() => handleAnswer(opt)}
+                                            disabled={status !== 'playing'}
+                                            className={`p-4 rounded-xl text-xl font-bold transition-colors shadow-md border-b-4
+                                                ${status === 'playing' ? 'bg-slate-700 text-white hover:bg-slate-600 border-slate-800' :
+                                                  opt === question.answer ? 'bg-green-500 text-white border-green-700' : 
+                                                  'bg-slate-800 text-slate-500 border-slate-900 opacity-50'}`}
+                                        >
+                                            {opt}
+                                        </motion.button>
+                                    ))}
+                                </div>
+
+                                {status === 'wrong' && (
+                                    <motion.div 
+                                        initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}
+                                        className="mt-6 p-4 bg-orange-500/20 border border-orange-500/50 rounded-xl text-orange-200 text-sm flex items-start gap-2"
+                                    >
+                                        <Icons.Lightbulb />
+                                        <span>提示：你可以用手指數一數，{question.q.split('=')[0].trim()} 會是多少呢？</span>
+                                    </motion.div>
+                                )}
+                            </motion.div>
+                        </motion.div>
+                    )}
+                </AnimatePresence>
+            );
+        };
+
+        // ==========================================
+        // 6. 頁面視圖
+        // ==========================================
+
+        const HomePage = () => {
+            const { setPage, setUserName, userName } = useContext(AppStateContext);
+            const inputRef = useRef(null);
+
+            const startMode = (mode) => {
+                if (!userName) {
+                    inputRef.current.focus();
+                    return; // 簡單驗證
+                }
+                setPage(mode); // 'game', 'report' 等
+            };
+
+            return (
+                <div className="min-h-screen flex flex-col items-center justify-center p-4 relative overflow-hidden">
+                    {/* 背景光暈 */}
+                    <div className="absolute top-10 left-10 w-64 h-64 bg-purple-500/20 rounded-full blur-3xl opacity-50" />
+                    <div className="absolute bottom-10 right-10 w-64 h-64 bg-blue-500/20 rounded-full blur-3xl opacity-50" />
+                    
+                    <motion.div 
+                        initial={{ y: -30, opacity: 0 }} animate={{ y: 0, opacity: 1 }}
+                        className="text-center z-10 w-full max-w-4xl"
+                    >
+                        <div className="text-6xl mb-4">🍬</div>
+                        <h1 className="text-4xl md:text-6xl font-black text-transparent bg-clip-text bg-gradient-to-r from-orange-400 to-pink-500 mb-2 drop-shadow-sm">MATH CRUSH</h1>
+                        <p className="text-slate-400 text-lg md:text-xl mb-12">邊玩邊學，數學變簡單！</p>
+
+                        <div className="max-w-md mx-auto bg-slate-800/60 backdrop-blur-xl border border-slate-700/50 p-6 md:p-8 rounded-3xl shadow-2xl mb-8">
+                            <label className="block text-left text-slate-300 mb-2 ml-1 text-sm font-medium">👤 請輸入你的名字開始遊戲：</label>
+                            <input 
+                                ref={inputRef}
+                                type="text" placeholder="例如：小明" 
+                                value={userName} onChange={(e) => setUserName(e.target.value)}
+                                className="w-full h-14 bg-slate-900 border border-slate-700 rounded-xl px-4 text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all mb-4 text-lg"
+                            />
+                            <motion.button 
+                                whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }}
+                                onClick={() => startMode('game')}
+                                className="w-full h-14 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 text-white font-bold text-lg shadow-lg shadow-orange-500/30 flex items-center justify-center gap-2"
+                            >
+                                🚀 開始冒險
+                            </motion.button>
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 max-w-2xl mx-auto">
+                            <motion.div 
+                                initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 }}
+                                onClick={() => startMode('game')}
+                                className="bg-slate-800/50 border border-slate-700 p-6 rounded-2xl hover:bg-slate-700/50 cursor-pointer transition-colors flex items-start gap-4"
+                            >
+                                <div className="text-3xl bg-blue-500/20 p-3 rounded-xl text-blue-400">🧠</div>
+                                <div className="text-left">
+                                    <h3 className="text-lg font-bold text-white">挑戰模式</h3>
+                                    <p className="text-sm text-slate-400">限時+步數，挑戰高分</p>
+                                </div>
+                            </motion.div>
+                            <motion.div 
+                                initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.2 }}
+                                onClick={() => startMode('report')}
+                                className="bg-slate-800/50 border border-slate-700 p-6 rounded-2xl hover:bg-slate-700/50 cursor-pointer transition-colors flex items-start gap-4"
+                            >
+                                <div className="text-3xl bg-green-500/20 p-3 rounded-xl text-green-400">📊</div>
+                                <div className="text-left">
+                                    <h3 className="text-lg font-bold text-white">學習報告</h3>
+                                    <p className="text-sm text-slate-400">查看你的進步與建議</p>
+                                </div>
+                            </motion.div>
+                        </div>
+                    </motion.div>
+                    
+                    <footer className="fixed bottom-4 text-slate-500 text-sm">©2026 WMC</footer>
+                </div>
+            );
+        };
+
+        const GamePage = () => {
+            const { setPage, userName } = useContext(AppStateContext);
+            const { prefs, setPrefs } = useContext(PrefContext);
+            const [score, setScore] = useState(0);
+            const [quizOpen, setQuizOpen] = useState(false);
+            const [quizResult, setQuizResult] = useState(null); // callback store
+            
+            // 觸發問答的閉包處理
+            const handleTriggerQuiz = (callback) => {
+                setQuizResult(() => callback);
+                setQuizOpen(true);
+            };
+
+            const closeQuiz = () => {
+                setQuizOpen(false);
+            };
+
+            return (
+                <div className="min-h-screen bg-slate-900 flex flex-col">
+                    {/* TopBar (z-50) */}
+                    <div className="h-14 bg-slate-800/80 backdrop-blur-md sticky top-0 z-50 flex items-center justify-between px-4 border-b border-slate-700">
+                        <button onClick={() => setPage('home')} className="flex items-center gap-1 text-slate-300 hover:text-white transition">
+                            <Icons.ChevronLeft /> <span className="hidden sm:inline">返回主頁</span>
+                        </button>
+                        <div className="flex items-center gap-2">
+                            <span className="font-bold text-white">{userName} 的冒險</span>
+                            <span className="bg-orange-500 text-white text-[10px] px-2 py-0.5 rounded-full uppercase tracking-wider">初階</span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                            <button onClick={() => setPrefs({...prefs, voiceEnabled: !prefs.voiceEnabled})} className={`p-2 rounded-xl transition ${prefs.voiceEnabled ? 'bg-blue-500/20 text-blue-400' : 'bg-slate-700 text-slate-400'}`}>
+                                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    {prefs.voiceEnabled ? (
+                                        <><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></>
+                                    ) : (
+                                        <><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><line x1="23" y1="9" x2="17" y2="15"></line><line x1="17" y1="9" x2="23" y2="15"></line></>
+                                    )}
+                                </svg>
+                            </button>
+                            {/* 設定按鈕佔位 */}
+                            <div className="w-10"></div> 
+                        </div>
+                    </div>
+
+                    {/* ScoreBar */}
+                    <div className="px-4 py-3 bg-slate-800 flex justify-between items-center shadow-md z-40">
+                        <div className="flex items-center gap-2 font-black text-xl text-amber-400">
+                            ⭐ <AnimatedNumber value={score} />
+                        </div>
+                        <div className="text-slate-400 text-sm flex items-center gap-4">
+                            <span>步數: <strong className="text-white">12</strong></span>
+                            <span className="hidden sm:inline">目標: <strong className="text-white text-orange-400">消除橙色</strong></span>
+                        </div>
+                    </div>
+
+                    {/* Main Content */}
+                    <div className="flex-1 flex flex-col lg:flex-row gap-6 p-4 max-w-5xl mx-auto w-full">
+                        {/* GameBoard */}
+                        <div className="flex-1 flex items-center justify-center">
+                            <GameBoard 
+                                onTriggerQuiz={handleTriggerQuiz} 
+                                addScore={(pts) => setScore(s => s + pts)} 
+                            />
+                        </div>
+
+                        {/* SidePanel (Desktop only) */}
+                        <div className="hidden lg:flex w-64 bg-slate-800/40 rounded-3xl p-6 flex-col gap-6 border border-slate-700/50">
+                            <div>
+                                <h3 className="text-slate-400 font-bold mb-2 flex items-center gap-2"><Icons.Lightbulb /> 本局目標</h3>
+                                <div className="bg-slate-700/50 rounded-xl p-3 border-l-4 border-orange-500">
+                                    <div className="text-white font-medium mb-1">消除橙色方塊</div>
+                                    <div className="w-full bg-slate-900 h-2 rounded-full mt-2">
+                                        <div className="bg-orange-500 h-full rounded-full w-[60%]"></div>
+                                    </div>
+                                    <div className="text-right text-xs text-slate-400 mt-1">12 / 20</div>
+                                </div>
+                            </div>
+                            <div>
+                                <h3 className="text-slate-400 font-bold mb-2 flex items-center gap-2"><Icons.BarChart /> 得分進度</h3>
+                                <div className="bg-slate-700/50 rounded-xl p-3 border-l-4 border-amber-400">
+                                    <div className="w-full bg-slate-900 h-2 rounded-full mt-2">
+                                        <div className="bg-amber-400 h-full rounded-full w-[25%]"></div>
+                                    </div>
+                                    <div className="text-right text-xs text-slate-400 mt-1">{score} / 1000</div>
+                                </div>
+                            </div>
+                            <div className="mt-auto">
+                                <button className="w-full py-3 bg-slate-700 hover:bg-slate-600 text-white rounded-xl transition flex items-center justify-center gap-2">
+                                    <Icons.RotateCcw /> 重新開始
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* Quiz Modal */}
+                    <QuizModal 
+                        isOpen={quizOpen} 
+                        onClose={closeQuiz} 
+                        resultCallback={quizResult} 
+                    />
+                </div>
+            );
+        };
+
+        const ReportPage = () => {
+            const { setPage, userName } = useContext(AppStateContext);
+            const confettiRef = useRef(false);
+
+            useEffect(() => {
+                if (!confettiRef.current) {
+                    window.confetti({
+                        particleCount: 100, spread: 70, origin: { y: 0.6 },
+                        colors: ['#f97316', '#3b82f6', '#ec4899', '#10b981', '#eab308']
+                    });
+                    confettiRef.current = true;
+                }
+            }, []);
+
+            return (
+                <div className="min-h-screen bg-slate-900 text-slate-100 p-4 md:p-8">
+                    <button onClick={() => setPage('home')} className="mb-6 flex items-center gap-2 text-slate-400 hover:text-white transition bg-slate-800/50 px-4 py-2 rounded-xl">
+                        <Icons.ChevronLeft /> 返回主頁
+                    </button>
+
+                    <div className="max-w-2xl mx-auto space-y-6">
+                        <motion.div initial={{ scale: 0.8, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} className="text-center">
+                            <div className="text-5xl mb-2">🌟</div>
+                            <h2 className="text-2xl font-black text-white">{userName}，你今天做得很棒！</h2>
+                            <p className="text-slate-400 mt-2">做得很好，繼續穩固知識！</p>
+                        </motion.div>
+
+                        <div className="grid grid-cols-3 gap-3">
+                            {[{i: '🎯', t: '答對率', v: '80%', s: '8/10'}, {i: '⚡', t: '最快答題', v: '3秒', s: '第5題'}, {i: '🕐', t: '完成時間', v: '4分12', s: ''}].map((d, i) => (
+                                <motion.div key={i} initial={{ y: 20, opacity: 0 }} animate={{ y: 0, opacity: 1 }} transition={{ delay: i * 0.1 }} className="bg-slate-800/70 p-4 rounded-2xl flex flex-col items-center justify-center border border-slate-700/50">
+                                    <div className="text-2xl mb-1">{d.i}</div>
+                                    <div className="text-xs text-slate-400">{d.t}</div>
+                                    <div className="text-xl font-bold text-white mt-1">{d.v}</div>
+                                    <div className="text-[10px] text-slate-500">{d.s}</div>
+                                </motion.div>
+                            ))}
+                        </div>
+
+                        <motion.div initial={{ y: 20, opacity: 0 }} animate={{ y: 0, opacity: 1 }} transition={{ delay: 0.3 }} className="bg-slate-800/70 rounded-2xl p-6 border border-slate-700/50">
+                            <h3 className="font-bold mb-4 flex items-center justify-between">
+                                <span>📈 各題型表現</span>
+                            </h3>
+                            <div className="space-y-4">
+                                <div>
+                                    <div className="flex justify-between text-sm mb-1">
+                                        <span>加法題</span>
+                                        <span className="text-green-400">🌟 最熟練</span>
+                                    </div>
+                                    <div className="w-full bg-slate-900 h-3 rounded-full overflow-hidden">
+                                        <motion.div initial={{ width: 0 }} animate={{ width: '90%' }} transition={{ duration: 1, delay: 0.5 }} className="bg-green-500 h-full rounded-full" />
+                                    </div>
+                                </div>
+                                <div>
+                                    <div className="flex justify-between text-sm mb-1">
+                                        <span>減法題</span>
+                                        <span className="text-orange-400">💪 繼續加油</span>
+                                    </div>
+                                    <div className="w-full bg-slate-900 h-3 rounded-full overflow-hidden">
+                                        <motion.div initial={{ width: 0 }} animate={{ width: '60%' }} transition={{ duration: 1, delay: 0.6 }} className="bg-orange-500 h-full rounded-full" />
+                                    </div>
+                                </div>
+                            </div>
+                        </motion.div>
+
+                        <motion.div initial={{ y: 20, opacity: 0 }} animate={{ y: 0, opacity: 1 }} transition={{ delay: 0.4 }} className="bg-blue-900/20 border border-blue-700/50 rounded-2xl p-5">
+                            <h3 className="text-blue-400 font-bold flex items-center gap-2 mb-2"><Icons.Lightbulb /> 給 {userName} 的建議</h3>
+                            <p className="text-slate-300 text-sm leading-relaxed">
+                                🚀 你已經是加法小專家！每天練習3次進位加法，就像搭積木一樣，越搭越高！
+                            </p>
+                        </motion.div>
+
+                        <div className="grid grid-cols-2 gap-4 mt-8">
+                            <button onClick={() => setPage('game')} className="h-14 bg-gradient-to-r from-orange-500 to-amber-500 text-white rounded-xl font-bold shadow-lg shadow-orange-500/20">🔄 重玩</button>
+                            <button onClick={() => setPage('home')} className="h-14 border border-slate-600 text-slate-300 rounded-xl font-bold hover:bg-slate-800 transition">🏠 返回選單</button>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        // ==========================================
+        // 7. 主應用程式 (App Wrapper)
+        // ==========================================
+
+        const App = () => {
+            const [prefs, setPrefs] = useLocalStorage('mathcrush_prefs', defaultPrefs);
+            const [userName, setUserName] = useLocalStorage('mathcrush_user', '');
+            const [page, setPage] = useState('home'); // home, game, report
+            const [isPrefOpen, setIsPrefOpen] = useState(false);
+
+            // 原則 C: 字體大小改變即時全局生效
+            useEffect(() => {
+                document.documentElement.style.setProperty('--base-font-size', `${prefs.fontSize}px`);
+            }, [prefs.fontSize]);
+
+            return (
+                <PrefContext.Provider value={{ prefs, setPrefs }}>
+                    <AppStateContext.Provider value={{ page, setPage, userName, setUserName }}>
+                        {/* 根據頁面渲染不同內容 */}
+                        {page === 'home' && <HomePage />}
+                        {page === 'game' && <GamePage />}
+                        {page === 'report' && <ReportPage />}
+
+                        {/* 全局固定層: 偏好設定按鈕 (z-90 呼叫器) */}
+                        <motion.button 
+                            className="fixed top-4 right-4 z-[90] bg-blue-600 text-white w-10 h-10 rounded-xl flex items-center justify-center shadow-lg"
+                            whileHover={{ scale: 1.05 }}
+                            whileTap={{ scale: 0.95 }}
+                            onClick={() => setIsPrefOpen(true)}
+                        >
+                            <Icons.Sliders />
+                        </motion.button>
+
+                        {/* 全局固定層: 面板 */}
+                        <PreferencePanel isOpen={isPrefOpen} onClose={() => setIsPrefOpen(false)} />
+
+                        {/* 全局固定層: FAB (z-100) */}
+                        <FAB />
+                        
+                    </AppStateContext.Provider>
+                </PrefContext.Provider>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
